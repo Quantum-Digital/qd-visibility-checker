@@ -1,2 +1,15 @@
-# qd-visibility-checker
-Quantum Digital Google Search Visibility Assessment Tool
+# Quantum Digital Website Visibility Checker
+
+Deployable MVP: public static-HTML audit, up to five pages, with optional mobile Lighthouse performance score. Does not measure Google rankings or actual indexing. The 27+ checks are a subset/proxies of the 220-factor specification, with several explicit unverified items. No AI analysis, lead collection, database or paid API integration yet.
+
+## Run locally
+Python 3.11+ recommended. Install `pip install -r requirements.txt`, run `python app.py`, open http://localhost:8000. For a production container, build `docker build -t qd-audit .` and run `docker run --rm -p 8000:8000 -e PORT=8000 qd-audit`. Optional: supply `PAGESPEED_API_KEY` as a server-side environment variable, restricted to the PageSpeed Insights API. Never place it in Duda HTML.
+
+## Deploy and embed
+Deploy Dockerfile to a container hosting provider; configure HTTPS and the desired domain (e.g. audit.quantumdigital.com.au, illustrative, not configured). In Duda, create a website-visibility-checker page and add an HTML widget. Paste duda-embed.html after replacing the example hostname. Adjust iframe height; long reports scroll within the iframe. The Content-Security-Policy allows embedding on quantumdigital.com.au and www.quantumdigital.com.au only. For staging, explicitly allow the staging origin if needed. Publish and test on mobile and desktop. The CTA currently links to the Quantum Digital homepage; replace with your preferred verified enquiry URL in public/index.html.
+
+## Production safeguards before public launch
+The backend validates schemes/ports and public IPs on redirects and connects to a validated IP, limits response sizes and sampling, and uses in-process concurrency and rate limits. These are baseline safeguards, not a security certification. Add hosting-level egress restrictions (deny private/metadata networks), distributed rate limits, CAPTCHA or bot protection, request time limits, logs with query-string redaction, and monitoring. The in-process limit uses the remote address; behind a proxy configure trusted client-IP handling at the edge rather than trusting arbitrary forwarded headers. The crawler fetches the submitted page and conventional robots/sitemap endpoints, then samples links allowed by a basic robots parser; it is not a full Googlebot simulation. For public launch review crawl permissions, data retention, privacy notices, and applicable terms. Do not submit confidential URLs or URLs with personal data. No data persistence or email submission is implemented. The app uses static HTML, not a rendered browser, so JS-based pages can produce incomplete results. The optional PSI score is a lab score, not field Core Web Vitals.
+
+## Tests
+Python and JS syntax checked. Runtime smoke test could not run because Flask is not installed in the build environment; install requirements and test before deployment. External live requests, real PageSpeed API credentials, hosting, Duda embedding, and security load tests have not been verified in this environment.

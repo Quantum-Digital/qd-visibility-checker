@@ -1,0 +1,122 @@
+import os, re, json, socket, ssl, http.client, ipaddress, time, threading
+from urllib.parse import urlsplit, urljoin, urlencode
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+from flask import Flask, request, jsonify, send_from_directory
+from bs4 import BeautifulSoup
+import requests
+app=Flask(__name__,static_folder='public'); app.config['MAX_CONTENT_LENGTH']=4096
+LIMIT=5; MAX_BYTES=1500000; slots=threading.BoundedSemaphore(2); lock=threading.Lock(); hits=defaultdict(deque)
+UA='QuantumDigitalVisibilityChecker/1.0'
+def normal(raw):
+    raw=raw.strip(); raw=raw if '://' in raw else 'https://'+raw
+    p=urlsplit(raw)
+    if p.scheme not in ('http','https') or not p.hostname or p.username or p.password or p.port not in (None,80 if p.scheme=='http' else 443): raise ValueError('Enter a public HTTP or HTTPS website address without credentials or custom ports.')
+    return p._replace(fragment='').geturl()
+def public_ips(host,port):
+    ips=list(dict.fromkeys(x[4][0] for x in socket.getaddrinfo(host,port,type=socket.SOCK_STREAM)))
+    if not ips or any(not ipaddress.ip_address(i).is_global or ipaddress.ip_address(i).is_multicast for i in ips): raise ValueError('Only public internet websites can be assessed.')
+    return ips
+def fetch(url):
+    for _ in range(5):
+        url=normal(url); p=urlsplit(url); port=443 if p.scheme=='https' else 80; ips=public_ips(p.hostname,port)
+        c=http.client.HTTPConnection(p.hostname,port,timeout=5)
+        sock=socket.create_connection((ips[0],port),timeout=5)
+        try:
+            if p.scheme=='https': sock=ssl.create_default_context().wrap_socket(sock,server_hostname=p.hostname)
+            c.sock=sock; c.request('GET', (p.path or '/')+('?' + p.query if p.query else ''),headers={'User-Agent':UA,'Accept-Encoding':'identity','Accept':'text/html,application/xml,text/plain,*/*;q=0.1'})
+            r=c.getresponse(); h={k.lower():v for k,v in r.getheaders()}; status=r.status
+            if status in (301,302,303,307,308) and h.get('location'):
+                url=urljoin(url,h['location']); continue
+            data=r.read(MAX_BYTES+1)
+            if len(data)>MAX_BYTES: raise ValueError('Response exceeds audit size limit.')
+            return url,status,h,data.decode('utf-8',errors='replace')
+        finally: c.close(); sock.close()
+    raise ValueError('Too many redirects.')
+def safe(url):
+    try: return fetch(url)
+    except Exception: return None
+def origin(u):
+    p=urlsplit(u); return p.scheme+'://'+p.netloc
+def same(a,b): return urlsplit(a).hostname==urlsplit(b).hostname
+def inspect(raw):
+    start=time.monotonic(); url,status,h,html=fetch(normal(raw)); soup=BeautifulSoup(html,'html.parser'); findings=[]; pages=[]
+    if 'html' not in h.get('content-type','').lower(): raise ValueError('The address did not return an HTML page.')
+    def add(id,cat,name,ok,evidence,fix,priority='Medium'):
+        findings.append(dict(id=id,category=cat,name=name,status='Not verified' if ok is None else 'Pass' if ok else 'Review',evidence=str(evidence),recommendation=fix,priority=priority))
+    add('1.01','Technical','HTTP availability',200<=status<300,f'HTTP {status} at {url}','Resolve HTTP errors.','Critical')
+    add('18.01','Security','HTTPS',url.startswith('https://'),url,'Use HTTPS with a valid certificate.','High')
+    base=origin(url); robots=safe(base+'/robots.txt'); sitemap=safe(base+'/sitemap.xml')
+    add('1.02','Technical','Robots.txt',None if robots is None else robots[1]==200 and '<html' not in robots[3].lower(), 'Unavailable' if robots is None else f'HTTP {robots[1]}','Provide a valid robots.txt where useful.')
+    # Do not crawl secondary pages unless robots rules are readable or explicitly absent.
+    import urllib.robotparser
+    rp=urllib.robotparser.RobotFileParser(); can_sample=False
+    if robots and robots[1]==200 and '<html' not in robots[3].lower(): rp.parse(robots[3].splitlines()); can_sample=True; allowed=rp.can_fetch('Googlebot',url); add('1.03','Technical','Googlebot robots rules',allowed,'Parsed robots.txt for requested page (basic parser).','Review unintended Googlebot restrictions.','Critical')
+    elif robots and robots[1] in (404,410): rp.allow_all=True; can_sample=True; add('1.03','Technical','Googlebot robots rules',True,'No robots.txt found (404/410).','Check intended access.')
+    else: add('1.03','Technical','Googlebot robots rules',None,'Rules could not be verified.','Check robots.txt manually.','Critical')
+    add('1.04','Technical','XML sitemap',None if sitemap is None else sitemap[1]==200 and bool(re.search(r'<(?:\w+:)?(?:urlset|sitemapindex)\b',sitemap[3],re.I)), 'Unavailable' if sitemap is None else f'HTTP {sitemap[1]} at /sitemap.xml (other locations possible)','Check sitemap location and submit valid sitemap.')
+    candidates=[]
+    for a in soup.select('a[href]'):
+        try:
+            u=normal(urljoin(url,a['href'])); p=urlsplit(u)
+            if same(url,u) and not p.query and not re.search(r'\.(pdf|jpg|png|zip|svg|docx|webp|mp4)$',p.path,re.I) and u.rstrip('/')!=url.rstrip('/') and u not in candidates and not re.search(r'logout|delete|unsubscribe|checkout|cart|admin|login',p.path,re.I): candidates.append(u)
+        except Exception: pass
+    records=[(url,status,h,html)]
+    if can_sample:
+        for u in candidates:
+            if len(records)>=LIMIT or time.monotonic()-start>22: break
+            if rp.can_fetch(UA,u):
+                item=safe(u)
+                if item and same(url,item[0]) and 'html' in item[2].get('content-type','').lower(): records.append(item)
+    for u,st,headers,body in records:
+        s=BeautifulSoup(body,'html.parser'); title=s.title.get_text(' ',strip=True) if s.title else ''; desc=s.select_one('meta[name="description" i]'); desc=desc.get('content','').strip() if desc else ''; directives=' '.join(m.get('content','') for m in s.select('meta[name="robots" i],meta[name="googlebot" i]'))+' '+headers.get('x-robots-tag',''); noindex=bool(re.search(r'\b(noindex|none)\b',directives,re.I)); canonical=s.select_one('link[rel="canonical"]'); canon=canonical.get('href','') if canonical else ''; headings=[x.get_text(' ',strip=True) for x in s.select('h1')]; imgs=s.select('img'); missing=sum(not x.has_attr('alt') for x in imgs); schema=s.select('script[type="application/ld+json"]'); invalid=0
+        for block in schema:
+            try: json.loads(block.get_text())
+            except Exception: invalid+=1
+        text=s.get_text(' ',strip=True); pages.append(dict(url=u,status=st,title=title,description=desc,headings=headings,noindex=noindex,canonical=canon,images=len(imgs),missing_alt=missing,schema=len(schema),invalid_schema=invalid,viewport=bool(s.select_one('meta[name="viewport" i]')),words=len(text.split()),nosnippet=bool(re.search(r'\b(nosnippet|none)\b',directives,re.I)),mixed=bool(s.select('[src^="http://"]'))))
+    def check(id,cat,name,pred,fix,priority='Medium'):
+        bad=[p['url'] for p in pages if not pred(p)]; add(id,cat,name,not bad,f'{len(pages)-len(bad)}/{len(pages)} sampled pages meet check'+ ('; review: '+', '.join(bad) if bad else ''),fix,priority)
+    check('2.02','Technical','Indexing directives',lambda p:not p['noindex'],'Verify that noindex is intentional on affected pages.','Critical')
+    check('2.04','Technical','Canonical declaration',lambda p:bool(p['canonical']),'Review preferred URL declarations.','High')
+    check('4.01','On-page','Page title',lambda p:bool(p['title']),'Add descriptive unique titles.','High')
+    check('4.03','On-page','Meta description',lambda p:bool(p['description']),'Write useful page-specific descriptions.')
+    check('4.04','On-page','Primary heading',lambda p:any(p['headings']),'Provide a clear primary heading.','High')
+    check('4.08','Media','Image alt attributes',lambda p:p['missing_alt']==0,'Add meaningful alt text to informative images; decorative images may use empty alt.')
+    check('13.01','Mobile','Viewport declaration',lambda p:p['viewport'],'Configure mobile viewport; visual responsiveness still requires testing.','High')
+    check('14.01','Structured data','JSON-LD presence',lambda p:p['schema']>0,'Consider relevant structured data where applicable.')
+    check('14.02','Structured data','JSON-LD syntax',lambda p:p['invalid_schema']==0,'Correct invalid JSON-LD; syntax does not establish rich result eligibility.')
+    check('17.02','AI readiness','Snippet directives',lambda p:not p['nosnippet'],'Review intentional snippet restrictions.','High')
+    check('18.02','Security','Insecure resource references',lambda p:not p['mixed'],'Replace insecure resource URLs on HTTPS pages.')
+    check('1.08','Technical','Sampled HTTP status',lambda p:200<=p['status']<300,'Resolve errors on important pages.','High')
+    for key,id,name in [('title','4.01b','Duplicate sampled titles'),('description','4.03b','Duplicate sampled descriptions')]:
+        vals=[p[key].casefold() for p in pages if p[key]]; add(id,'On-page',name,None if len(vals)<2 else len(vals)==len(set(vals)),f'{len(vals)} populated values; {len(set(vals))} unique','Review duplicate metadata.')
+    add('3.02','Architecture','Discoverable internal links',bool(candidates),f'{len(candidates)} distinct candidate links from entry page','Link important services from clear navigation.','High')
+    add('8.03','Trust','Contact links',bool(soup.select('a[href^="tel:"],a[href^="mailto:"]')) or any('contact' in a['href'].lower() for a in soup.select('a[href]')),'Contact link pattern on entry page','Make contact details easy to locate.')
+    for id,cat,name in [('2.01','Technical','Actual Google indexing'),('7.04','Trust','First-hand expertise'),('9.03','Authority','Backlink quality'),('11.01','Local','Google Business Profile verification'),('19.01','Visibility','Google impressions'),('17.09','AI readiness','AI Overview citations'),('21.05','Medical','Clinical accuracy')]: add(id,cat,name,None,'Requires authorised data or expert assessment.','Request comprehensive audit.','High')
+    return dict(url=url,pages=pages,findings=findings,scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement.')
+@app.after_request
+def headers(r):
+    r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'; r.headers['Content-Security-Policy']="frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"; return r
+@app.get('/')
+def home(): return send_from_directory('public','index.html')
+@app.post('/api/audit')
+def audit():
+    key=request.remote_addr; now=time.monotonic()
+    with lock:
+        for k in list(hits):
+            while hits[k] and now-hits[k][0]>3600: hits[k].popleft()
+            if not hits[k]: del hits[k]
+        if len(hits[key])>=5: return jsonify(error='Hourly audit limit reached.'),429
+        hits[key].append(now)
+    if not slots.acquire(False): return jsonify(error='Audit capacity is busy. Try again shortly.'),429
+    try:
+        raw=(request.get_json(silent=True) or {}).get('url',''); result=inspect(raw)
+        if os.getenv('PAGESPEED_API_KEY'):
+            try:
+                data=requests.get('https://www.googleapis.com/pagespeedonline/v5/runPagespeed',params={'url':result['url'],'strategy':'mobile','key':os.environ['PAGESPEED_API_KEY']},timeout=35).json(); score=data['lighthouseResult']['categories']['performance']['score']; result['performance']=round(score*100)
+            except Exception: result['performance']=None
+        return jsonify(result)
+    except ValueError as e: return jsonify(error=str(e)),400
+    except Exception: return jsonify(error='Unable to retrieve this website. Check the address or try another public site.'),502
+    finally: slots.release()
+if __name__=='__main__': app.run(port=8000)
