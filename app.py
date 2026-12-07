@@ -10,6 +10,12 @@ from flask import Flask, request, jsonify, send_from_directory
 from bs4 import BeautifulSoup
 import requests
 app=Flask(__name__,static_folder='public'); app.config['MAX_CONTENT_LENGTH']=4096
+app.config.update(
+    SECRET_KEY=os.getenv("FLASK_SECRET_KEY"),
+    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax"
+)
 LIMIT=5; MAX_BYTES=1500000; slots=threading.BoundedSemaphore(2); lock=threading.Lock(); hits=defaultdict(deque)
 UA='QuantumDigitalVisibilityChecker/1.0'
 def normal(raw):
