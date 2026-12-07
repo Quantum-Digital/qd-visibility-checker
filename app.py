@@ -3,7 +3,10 @@ from flask import redirect, session, abort
 from google_auth_oauthlib.flow import Flow
 import secrets
 import hmac
-from urllib.parse import urlsplit, urljoin, urlencode
+from urllib.parse import urlsplit, urljoin, urlencode, quote
+from datetime import date, timedelta, datetime
+from zoneinfo import ZoneInfo
+from flask import render_template_string
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from flask import Flask, request, jsonify, send_from_directory
@@ -106,7 +109,7 @@ def inspect(raw):
     return dict(url=url,pages=pages,findings=findings,scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement.')
 @app.after_request
 def headers(r):
-    r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'; r.headers['Content-Security-Policy']="frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"; return r
+    r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'; r.headers.setdefault('Content-Security-Policy',"frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"); return r
 @app.get('/')
 def home(): return send_from_directory('public','index.html')
 @app.post('/api/audit')
@@ -129,6 +132,30 @@ def audit():
     except ValueError as e: return jsonify(error=str(e)),400
     except Exception: return jsonify(error='Unable to retrieve this website. Check the address or try another public site.'),502
     finally: slots.release()
+
+# Short-lived, server-side credentials. Single-worker deployment only.
+gsc_sessions = {}
+gsc_lock = threading.Lock()
+def gsc_prune():
+    now = time.monotonic()
+    for k in list(gsc_sessions):
+        if gsc_sessions[k]["expires"] <= now:
+            del gsc_sessions[k]
+def gsc_disconnect():
+    sid = session.pop("gsc_sid", None)
+    with gsc_lock:
+        gsc_prune()
+        gsc_sessions.pop(sid, None)
+def gsc_current():
+    with gsc_lock:
+        gsc_prune()
+        return gsc_sessions.get(session.get("gsc_sid"))
+@app.after_request
+def private_headers(response):
+    if request.path.startswith(("/oauth/", "/advanced", "/api/gsc/")):
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"
+    return response
 
 GOOGLE_SCOPES = [
     "https://www.googleapis.com/auth/webmasters.readonly"
@@ -167,6 +194,7 @@ def google_oauth_login():
     if not app.secret_key:
         abort(503, "OAuth session configuration missing.")
 
+    gsc_disconnect()
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
 
@@ -234,17 +262,27 @@ def google_oauth_callback():
 
         result.raise_for_status()
 
-        response = jsonify({
-            "connected": True,
-            "message":
-                "Google Search Console connected successfully.",
-            "properties":
-                result.json().get("siteEntry", [])
-        })
-
-        response.headers["Cache-Control"] = "no-store"
-
-        return response
+        properties = [p for p in result.json().get("siteEntry", [])
+                      if p.get("permissionLevel") in ("siteOwner", "siteFullUser", "siteRestrictedUser")]
+        sid = secrets.token_urlsafe(32)
+        lifetime = 3300
+        if credentials.expiry:
+            expiry = credentials.expiry
+            from datetime import timezone
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            lifetime = min(lifetime, max(0, (expiry-datetime.now(timezone.utc)).total_seconds()-30))
+        if lifetime <= 0:
+            return "Google session expired. Restart login.", 401
+        with gsc_lock:
+            gsc_prune()
+            if len(gsc_sessions) >= 100:
+                return "Connection capacity reached. Try again later.", 503
+            gsc_sessions[sid] = {"token": credentials.token, "properties": properties,
+                                 "expires": time.monotonic()+lifetime, "csrf": secrets.token_urlsafe(32),
+                                 "last_report": 0}
+        session["gsc_sid"] = sid
+        return redirect("/advanced")
 
     except Exception:
         return jsonify({
@@ -252,4 +290,85 @@ def google_oauth_callback():
             "message":
                 "Google connection failed. Restart login."
         }), 502
+@app.get("/advanced")
+def advanced():
+    if not gsc_current():
+        return redirect("/oauth/login")
+    return send_from_directory("public", "advanced.html")
+
+@app.get("/api/gsc/properties")
+def gsc_properties():
+    entry = gsc_current()
+    if not entry:
+        return jsonify(error="Session expired. Connect to Google again."), 401
+    return jsonify(properties=entry["properties"], csrf=entry["csrf"])
+
+def gsc_authorised():
+    entry = gsc_current()
+    if not entry:
+        return None, (jsonify(error="Session expired. Connect to Google again."), 401)
+    if not hmac.compare_digest(entry["csrf"], request.headers.get("X-CSRF-Token", "")):
+        return None, (jsonify(error="Invalid request. Reload the dashboard."), 403)
+    return entry, None
+
+@app.post("/api/gsc/disconnect")
+def disconnect():
+    entry, error = gsc_authorised()
+    if error is not None:
+        return error
+    gsc_disconnect()
+    return jsonify(disconnected=True)
+
+@app.post("/api/gsc/report")
+def gsc_report():
+    entry, error = gsc_authorised()
+    if error is not None:
+        return error
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(error="Invalid report request."), 400
+    site, days, device = payload.get("site"), payload.get("days"), payload.get("device")
+    if not isinstance(site, str) or site not in {p["siteUrl"] for p in entry["properties"]}:
+        return jsonify(error="Select an authorised property."), 403
+    if type(days) is not int or days not in (28,90,180,365,480) or device not in ("all","MOBILE","DESKTOP","TABLET"):
+        return jsonify(error="Invalid reporting period or device."), 400
+    with gsc_lock:
+        now = time.monotonic()
+        if entry["last_report"] and now-entry["last_report"] < 15:
+            return jsonify(error="Please allow 15 seconds between reports."), 429
+        entry["last_report"] = now
+    end = datetime.now(ZoneInfo("America/Los_Angeles")).date()-timedelta(days=3)
+    start = end-timedelta(days=days-1)
+    endpoint = "https://www.googleapis.com/webmasters/v3/sites/"+quote(site,safe="")+"/searchAnalytics/query"
+    def query(first,last,dimensions,limit):
+        body = {"startDate":first.isoformat(),"endDate":last.isoformat(),"type":"web",
+                "dataState":"final","dimensions":dimensions,"rowLimit":limit}
+        if device != "all":
+            body["dimensionFilterGroups"]=[{"filters":[{"dimension":"device","operator":"equals","expression":device}]}]
+        response = requests.post(endpoint,json=body,headers={"Authorization":"Bearer "+entry["token"]},timeout=15)
+        response.raise_for_status()
+        return response.json().get("rows",[])
+    try:
+        totals = query(start,end,[],1)
+        daily = query(start,end,["date"],500)
+        keywords = query(start,end,["query"],100)
+        pages = query(start,end,["page"],100)
+        # Google retains about 16 months: do not compare periods beyond a conservative 480-day window.
+        previous = query(start-timedelta(days=days),start-timedelta(days=1),[],1) if days*2<=480 else None
+        devices = query(start,end,["device"],3) if device=="all" else None
+        return jsonify(site=site,start=start.isoformat(),end=end.isoformat(),totals=totals[0] if totals else None,
+                       previous=previous[0] if previous else None, daily=daily,keywords=keywords,pages=pages,devices=devices)
+    except requests.HTTPError as exc:
+        status=exc.response.status_code if exc.response is not None else 502
+        if status==401:
+            gsc_disconnect()
+            return jsonify(error="Google session expired. Connect again."),401
+        if status==403:
+            return jsonify(error="Google denied access to this property."),403
+        if status==429:
+            return jsonify(error="Google API quota reached. Try again later."),429
+        return jsonify(error="Google Search Console could not complete the report."),502
+    except (requests.RequestException, ValueError):
+        return jsonify(error="Google Search Console request failed. Try again."),502
+
 if __name__=='__main__': app.run(port=8000)
