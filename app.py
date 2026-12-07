@@ -109,7 +109,7 @@ def inspect(raw):
     return dict(url=url,pages=pages,findings=findings,scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement.')
 @app.after_request
 def headers(r):
-    r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'; r.headers['Content-Security-Policy']="frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"; return r
+    r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'; r.headers.setdefault('Content-Security-Policy',"frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"); return r
 @app.get('/')
 def home(): return send_from_directory('public','index.html')
 @app.post('/api/audit')
@@ -334,7 +334,7 @@ def gsc_report():
         return jsonify(error="Invalid reporting period or device."), 400
     with gsc_lock:
         now = time.monotonic()
-        if now-entry["last_report"] < 15:
+        if entry["last_report"] and now-entry["last_report"] < 15:
             return jsonify(error="Please allow 15 seconds between reports."), 429
         entry["last_report"] = now
     end = datetime.now(ZoneInfo("America/Los_Angeles")).date()-timedelta(days=3)
