@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from flask import Flask, request, jsonify, send_from_directory
 from bs4 import BeautifulSoup
 import requests
-app=Flask(__name__,static_folder='public'); app.config['MAX_CONTENT_LENGTH']=4096
+app=Flask(__name__,static_folder='public',static_url_path='/static'); app.config['MAX_CONTENT_LENGTH']=4096
 app.config.update(
     SECRET_KEY=os.getenv("FLASK_SECRET_KEY"),
     SESSION_COOKIE_SECURE=True,
