@@ -129,4 +129,127 @@ def audit():
     except ValueError as e: return jsonify(error=str(e)),400
     except Exception: return jsonify(error='Unable to retrieve this website. Check the address or try another public site.'),502
     finally: slots.release()
+
+GOOGLE_SCOPES = [
+    "https://www.googleapis.com/auth/webmasters.readonly"
+]
+
+def create_google_flow(state=None, verifier=None):
+
+    config = {
+        "web": {
+            "client_id": os.environ["GOOGLE_CLIENT_ID"],
+            "client_secret": os.environ["GOOGLE_CLIENT_SECRET"],
+            "auth_uri":
+                "https://accounts.google.com/o/oauth2/auth",
+            "token_uri":
+                "https://oauth2.googleapis.com/token",
+            "redirect_uris": [
+                os.environ["GOOGLE_REDIRECT_URI"]
+            ]
+        }
+    }
+
+    flow = Flow.from_client_config(
+        config,
+        scopes=GOOGLE_SCOPES,
+        state=state,
+        code_verifier=verifier,
+        autogenerate_code_verifier=False
+    )
+
+    flow.redirect_uri = os.environ["GOOGLE_REDIRECT_URI"]
+    return flow
+    
+@app.get("/oauth/login")
+def google_oauth_login():
+
+    if not app.secret_key:
+        abort(503, "OAuth session configuration missing.")
+
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(64)
+
+    flow = create_google_flow(
+        state=state,
+        verifier=verifier
+    )
+
+    authorization_url, state = flow.authorization_url(
+        access_type="online",
+        prompt="select_account",
+        state=state,
+        code_challenge_method="S256"
+    )
+
+    session["oauth_state"] = state
+    session["oauth_verifier"] = verifier
+
+    response = redirect(authorization_url)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+@app.get("/oauth/callback")
+def google_oauth_callback():
+
+    expected_state = session.pop("oauth_state", None)
+    verifier = session.pop("oauth_verifier", None)
+    returned_state = request.args.get("state", "")
+
+    if (
+        not expected_state
+        or not verifier
+        or not hmac.compare_digest(
+            expected_state, returned_state
+        )
+    ):
+        abort(400, "Invalid OAuth session. Restart login.")
+
+    if request.args.get("error"):
+        return "Google authorisation was declined.", 400
+
+    code = request.args.get("code")
+
+    if not code:
+        return "Authorisation code missing.", 400
+
+    try:
+        flow = create_google_flow(
+            state=expected_state,
+            verifier=verifier
+        )
+
+        flow.fetch_token(code=code)
+
+        credentials = flow.credentials
+
+        result = requests.get(
+            "https://www.googleapis.com/webmasters/v3/sites",
+            headers={
+                "Authorization":
+                    f"Bearer {credentials.token}"
+            },
+            timeout=20
+        )
+
+        result.raise_for_status()
+
+        response = jsonify({
+            "connected": True,
+            "message":
+                "Google Search Console connected successfully.",
+            "properties":
+                result.json().get("siteEntry", [])
+        })
+
+        response.headers["Cache-Control"] = "no-store"
+
+        return response
+
+    except Exception:
+        return jsonify({
+            "connected": False,
+            "message":
+                "Google connection failed. Restart login."
+        }), 502
 if __name__=='__main__': app.run(port=8000)
