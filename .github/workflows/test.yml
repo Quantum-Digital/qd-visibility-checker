@@ -1,7 +1,7 @@
 name: Visibility Checker tests
 on:
   push:
-    branches: [advanced-search-console]
+    branches: [advanced-search-console, report-explanations]
   pull_request:
     branches: [main]
 permissions:
@@ -18,3 +18,5 @@ jobs:
       - run: python -m py_compile app.py
       - run: python -m unittest -v test_advanced
       - run: node --check public/advanced.js
+      - run: node --check public/app.js
+      - run: python -c "from app import app; c=app.test_client(); assert c.get('/static/app.js').status_code == 200; assert c.get('/static/advanced.js').status_code == 200"
