@@ -4,7 +4,7 @@ from google_auth_oauthlib.flow import Flow
 import secrets
 import hmac
 from urllib.parse import urlsplit, urljoin, urlencode, quote
-from datetime import date, timedelta, datetime
+from datetime import date, timedelta, datetime, timezone
 from zoneinfo import ZoneInfo
 from flask import render_template_string
 from collections import defaultdict, deque
@@ -171,7 +171,7 @@ def menu_candidates(soup, url):
     add('3.02','Architecture','Discoverable internal links',bool(candidates),f'{len(candidates)} distinct candidate links from entry page','Link important services from clear navigation.','High')
     add('8.03','Trust','Contact links',bool(soup.select('a[href^="tel:"],a[href^="mailto:"]')) or any('contact' in a['href'].lower() for a in soup.select('a[href]')),'Contact link pattern on entry page','Make contact details easy to locate.')
     for id,cat,name in [('2.01','Technical','Actual Google indexing'),('7.04','Trust','First-hand expertise'),('9.03','Authority','Backlink quality'),('11.01','Local','Google Business Profile verification'),('19.01','Visibility','Google impressions'),('17.09','AI readiness','AI Overview citations'),('21.05','Medical','Clinical accuracy')]: add(id,cat,name,None,'Requires authorised data or expert assessment.','Request comprehensive audit.','High')
-    return dict(url=url,pages=pages,findings=findings,coverage=coverage,menu_candidates=len(menu),sample_limit=LIMIT,sampling_method='Submitted page plus up to nine distinct same-host navigation links in HTML order; other internal links fill spare places. Skipped targets are shown.',scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement. Navigation order is HTML order, not measured visual order.')
+    return dict(url=url,pages=pages,findings=findings,coverage=coverage,menu_candidates=len(menu),sample_limit=LIMIT,sampling_method='Submitted page plus up to nine distinct same-host navigation links in HTML order; other internal links fill spare places. Skipped targets are shown.',generated_at=datetime.now(timezone.utc).isoformat(),scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement. Navigation order is HTML order, not measured visual order.')
 @app.after_request
 def headers(r):
     r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'; r.headers.setdefault('Content-Security-Policy',"frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"); return r
@@ -190,9 +190,32 @@ def audit():
     try:
         raw=(request.get_json(silent=True) or {}).get('url',''); result=inspect(raw)
         if os.getenv('PAGESPEED_API_KEY'):
-            try:
-                data=requests.get('https://www.googleapis.com/pagespeedonline/v5/runPagespeed',params={'url':result['url'],'strategy':'mobile','key':os.environ['PAGESPEED_API_KEY']},timeout=35).json(); score=data['lighthouseResult']['categories']['performance']['score']; result['performance']=round(score*100)
-            except Exception: result['performance']=None
+            def performance(strategy):
+                try:
+                    response=requests.get('https://www.googleapis.com/pagespeedonline/v5/runPagespeed',
+                        params={'url':result['url'],'strategy':strategy,'key':os.environ['PAGESPEED_API_KEY']},timeout=30)
+                    response.raise_for_status()
+                    data=response.json(); lh=data['lighthouseResult']; audits=lh.get('audits',{})
+                    def metric(key):
+                        value=audits.get(key,{}).get('numericValue')
+                        return value if isinstance(value,(int,float)) else None
+                    opportunities=[]
+                    for key in ('render-blocking-resources','render-blocking-insight','unused-javascript','unused-css-rules','uses-optimized-images','image-delivery-insight','modern-image-formats','server-response-time'):
+                        entry=audits.get(key,{})
+                        if entry.get('score') is not None and entry['score']<0.9:
+                            opportunities.append({'title':entry.get('title',key),'detail':entry.get('displayValue',''),'id':key})
+                    field=data.get('loadingExperience',{}).get('metrics',{})
+                    field_values={k:field[k].get('percentile') for k in ('LARGEST_CONTENTFUL_PAINT_MS','CUMULATIVE_LAYOUT_SHIFT_SCORE','INTERACTION_TO_NEXT_PAINT') if k in field}
+                    return dict(score=round(lh['categories']['performance']['score']*100),
+                                lcp=metric('largest-contentful-paint'),cls=metric('cumulative-layout-shift'),
+                                tbt=metric('total-blocking-time'),fcp=metric('first-contentful-paint'),
+                                opportunities=opportunities,field=field_values)
+                except Exception:
+                    return None
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                mobile,desktop=executor.map(performance,('mobile','desktop'))
+            result['performance']=mobile['score'] if mobile else None
+            result['performance_details']={'mobile':mobile,'desktop':desktop}
         return jsonify(result)
     except ValueError as e: return jsonify(error=str(e)),400
     except Exception: return jsonify(error='Unable to retrieve this website. Check the address or try another public site.'),502
