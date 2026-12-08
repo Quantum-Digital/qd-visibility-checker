@@ -61,7 +61,7 @@ def menu_candidates(soup, url):
     roots=[x for x in roots if not x.find_parent('footer') and not x.find_parent(attrs={'role':'contentinfo'})]
     explicit=[x for x in roots if x.name!='header']
     roots=explicit or roots
-    seen={page_key(url)}
+    seen=set()
     menu=[]; fallback=[]
     def collect(anchors, dest):
         for a in anchors:
@@ -78,7 +78,15 @@ def menu_candidates(soup, url):
                 dest.append({'url':u,'label':(a.get_text(' ',strip=True) or a.get('aria-label') or p.path or 'Home')[:150]})
             except (ValueError,TypeError,AttributeError): continue
     root_ids={id(x) for x in roots}
-    collect((a for a in soup.select('a[href]') if any(id(p) in root_ids for p in a.parents)),menu)
+    nav_anchors=[a for a in soup.select('a[href]') if any(id(p) in root_ids for p in a.parents)]
+    # Main menu links before nested list/submenu links, retaining HTML order within each level.
+    def depth(a):
+        levels=0
+        for parent in a.parents:
+            if id(parent) in root_ids: break
+            if parent.name in ('ul','ol') or parent.get('role')=='menu': levels+=1
+        return levels
+    collect(sorted(nav_anchors,key=depth),menu)
     collect(soup.select('a[href]'),fallback)
     return menu,fallback
 
@@ -106,18 +114,19 @@ def inspect(raw):
     else:
         menu_soup=soup; menu_base=url
     menu,fallback=menu_candidates(menu_soup,menu_base)
-    # Entry page is included in the ten-page cap. When a deep URL is supplied,
-    # homepage may be included as a navigation target.
-    if page_key(menu_base)!=page_key(url):
-        menu.insert(0,{'url':menu_base,'label':'Home'})
+    # Select the first ten menu destinations, counting the entry page if it is
+    # among them. Fill remaining menu slots from other internal links if needed.
     selected=[]; seen={page_key(url)}
-    for source,items in [('Menu',menu),('Other internal link',fallback)]:
+    menu_targets=menu[:LIMIT]
+    menu_entry=any(page_key(x['url'])==page_key(url) for x in menu_targets)
+    target_count=LIMIT-1 if menu_entry else LIMIT
+    for source,items in [('Menu',menu_targets),('Other internal link',fallback)]:
         for candidate in items:
             key=page_key(candidate['url'])
             if key in seen: continue
             seen.add(key); selected.append(dict(candidate,source=source))
-            if len(selected)>=LIMIT-1: break
-        if len(selected)>=LIMIT-1: break
+            if len(selected)>=target_count: break
+        if len(selected)>=target_count: break
     candidates=[x['url'] for x in menu+fallback]
     records=[(url,status,h,html)]
     coverage=[dict(url=url,label='Submitted page',source='Entry page',status='Assessed',http_status=status)]
@@ -181,7 +190,7 @@ def inspect(raw):
     add('3.02','Architecture','Discoverable internal links',bool(candidates),f'{len(candidates)} distinct candidate links from entry page','Link important services from clear navigation.','High')
     add('8.03','Trust','Contact links',bool(soup.select('a[href^="tel:"],a[href^="mailto:"]')) or any('contact' in a['href'].lower() for a in soup.select('a[href]')),'Contact link pattern on entry page','Make contact details easy to locate.')
     for id,cat,name in [('2.01','Technical','Actual Google indexing'),('7.04','Trust','First-hand expertise'),('9.03','Authority','Backlink quality'),('11.01','Local','Google Business Profile verification'),('19.01','Visibility','Google impressions'),('17.09','AI readiness','AI Overview citations'),('21.05','Medical','Clinical accuracy')]: add(id,cat,name,None,'Requires authorised data or expert assessment.','Request comprehensive audit.','High')
-    return dict(url=url,pages=pages,findings=findings,coverage=coverage,menu_candidates=len(menu),sample_limit=LIMIT,sampling_method='Submitted page plus up to nine distinct same-host navigation links in HTML order; other internal links fill spare places. Skipped targets are shown.',generated_at=datetime.now(timezone.utc).isoformat(),scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement. Navigation order is HTML order, not measured visual order.')
+    return dict(url=url,pages=pages,findings=findings,coverage=coverage,menu_candidates=len(menu),sample_limit=LIMIT,sampling_method='First ten distinct same-host menu destinations, prioritising main menu links before nested items; the submitted page is included if listed, otherwise assessed separately. Other internal links may fill spare places. Skipped targets are shown.',generated_at=datetime.now(timezone.utc).isoformat(),scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement. Navigation priority is inferred from HTML hierarchy and order, not measured visual order.')
 @app.after_request
 def headers(r):
     r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'; r.headers.setdefault('Content-Security-Policy',"frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"); return r
