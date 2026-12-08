@@ -7,8 +7,12 @@ class MenuAuditTests(unittest.TestCase):
     def test_navigation_priority_and_deduplication(self):
         html='<header><nav><a href="/">Home</a><a href="/services">Services</a><a href="/services/">Duplicate</a><a href="/contact">Contact</a><a href="https://elsewhere.example/">External</a><a href="/file.pdf">PDF</a></nav></header><main><a href="/article">Article</a></main><footer><nav><a href="/privacy">Privacy</a></nav></footer>'
         menu,other=app.menu_candidates(BeautifulSoup(html,'html.parser'),'https://example.com/')
-        self.assertEqual([x['label'] for x in menu],['Services','Contact'])
+        self.assertEqual([x['label'] for x in menu],['Home','Services','Contact'])
         self.assertEqual([x['label'] for x in other],['Article'])
+    def test_top_level_before_submenus(self):
+        html='<nav><ul><li><a href="/services">Services</a><ul><li><a href="/knee">Knee</a></li></ul></li><li><a href="/contact">Contact</a></li></ul></nav>'
+        menu,_=app.menu_candidates(BeautifulSoup(html,'html.parser'),'https://example.com/')
+        self.assertEqual([x['label'] for x in menu],['Services','Contact','Knee'])
     @patch('app.safe')
     @patch('app.fetch')
     def test_ten_page_cap_and_menu_order(self,fetch,safe):
@@ -22,9 +26,9 @@ class MenuAuditTests(unittest.TestCase):
             return (url,200,headers,'<html><h1>Page</h1></html>')
         safe.side_effect=retrieve
         data=app.inspect(home)
-        self.assertEqual(len(data['pages']),10)
-        self.assertEqual(len(data['coverage']),10)
-        self.assertEqual(data['coverage'][-1]['url'],home+'p8')
+        self.assertEqual(len(data['pages']),11)
+        self.assertEqual(len(data['coverage']),11)
+        self.assertEqual(data['coverage'][-1]['url'],home+'p9')
         self.assertEqual(data['menu_candidates'],12)
     @patch('app.safe')
     @patch('app.fetch')
