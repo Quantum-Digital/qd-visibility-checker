@@ -4,7 +4,7 @@ from google_auth_oauthlib.flow import Flow
 import secrets
 import hmac
 from urllib.parse import urlsplit, urljoin, urlencode, quote
-from datetime import date, timedelta, datetime
+from datetime import date, timedelta, datetime, timezone
 from zoneinfo import ZoneInfo
 from flask import render_template_string
 from collections import defaultdict, deque
@@ -19,7 +19,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax"
 )
-LIMIT=5; MAX_BYTES=1500000; slots=threading.BoundedSemaphore(2); lock=threading.Lock(); hits=defaultdict(deque)
+LIMIT=10; MAX_BYTES=1500000; slots=threading.BoundedSemaphore(2); lock=threading.Lock(); hits=defaultdict(deque)
 UA='QuantumDigitalVisibilityChecker/1.0'
 def normal(raw):
     raw=raw.strip(); raw=raw if '://' in raw else 'https://'+raw
@@ -52,6 +52,44 @@ def safe(url):
 def origin(u):
     p=urlsplit(u); return p.scheme+'://'+p.netloc
 def same(a,b): return urlsplit(a).hostname==urlsplit(b).hostname
+def page_key(u):
+    p=urlsplit(u)
+    return (p.hostname, p.path.rstrip('/') or '/', p.query)
+
+def menu_candidates(soup, url):
+    roots=soup.select('nav, [role="navigation"], header, #dmNav, .dmNav, .unifiednav, .main-navigation, .main-menu, #main-menu')
+    roots=[x for x in roots if not x.find_parent('footer') and not x.find_parent(attrs={'role':'contentinfo'})]
+    explicit=[x for x in roots if x.name!='header']
+    roots=explicit or roots
+    seen=set()
+    menu=[]; fallback=[]
+    def collect(anchors, dest):
+        for a in anchors:
+            try:
+                href=a.get('href','').strip()
+                if not href or href.startswith('#') or href.lower().startswith(('mailto:','tel:','javascript:')): continue
+                if a.find_parent('footer') or a.find_parent(attrs={'role':'contentinfo'}): continue
+                u=normal(urljoin(url,href)); p=urlsplit(u)
+                if not same(url,u) or p.query or p.path.lower().endswith(('.pdf','.jpg','.jpeg','.png','.gif','.zip','.svg','.docx','.webp','.mp4','.css','.js','.xml','.ico')): continue
+                if re.search(r'logout|delete|unsubscribe|checkout|cart|admin|login|wp-json',p.path,re.I): continue
+                key=page_key(u)
+                if key in seen: continue
+                seen.add(key)
+                dest.append({'url':u,'label':(a.get_text(' ',strip=True) or a.get('aria-label') or p.path or 'Home')[:150]})
+            except (ValueError,TypeError,AttributeError): continue
+    root_ids={id(x) for x in roots}
+    nav_anchors=[a for a in soup.select('a[href]') if any(id(p) in root_ids for p in a.parents)]
+    # Main menu links before nested list/submenu links, retaining HTML order within each level.
+    def depth(a):
+        levels=0
+        for parent in a.parents:
+            if id(parent) in root_ids: break
+            if parent.name in ('ul','ol') or parent.get('role')=='menu': levels+=1
+        return levels
+    collect(sorted(nav_anchors,key=depth),menu)
+    collect(soup.select('a[href]'),fallback)
+    return menu,fallback
+
 def inspect(raw):
     start=time.monotonic(); url,status,h,html=fetch(normal(raw)); soup=BeautifulSoup(html,'html.parser'); findings=[]; pages=[]
     if 'html' not in h.get('content-type','').lower(): raise ValueError('The address did not return an HTML page.')
@@ -68,25 +106,65 @@ def inspect(raw):
     elif robots and robots[1] in (404,410): rp.allow_all=True; can_sample=True; add('1.03','Technical','Googlebot robots rules',True,'No robots.txt found (404/410).','Check intended access.')
     else: add('1.03','Technical','Googlebot robots rules',None,'Rules could not be verified.','Check robots.txt manually.','Critical')
     add('1.04','Technical','XML sitemap',None if sitemap is None else sitemap[1]==200 and bool(re.search(r'<(?:\w+:)?(?:urlset|sitemapindex)\b',sitemap[3],re.I)), 'Unavailable' if sitemap is None else f'HTTP {sitemap[1]} at /sitemap.xml (other locations possible)','Check sitemap location and submit valid sitemap.')
-    candidates=[]
-    for a in soup.select('a[href]'):
-        try:
-            u=normal(urljoin(url,a['href'])); p=urlsplit(u)
-            if same(url,u) and not p.query and not re.search(r'\.(pdf|jpg|png|zip|svg|docx|webp|mp4)$',p.path,re.I) and u.rstrip('/')!=url.rstrip('/') and u not in candidates and not re.search(r'logout|delete|unsubscribe|checkout|cart|admin|login',p.path,re.I): candidates.append(u)
-        except Exception: pass
+    # Use homepage navigation even when the submitted URL is a deeper page.
+    if urlsplit(url).path not in ('','/'):
+        root=safe(base+'/') if can_sample and rp.can_fetch(UA,base+'/') else None
+        menu_soup=BeautifulSoup(root[3],'html.parser') if root and 200<=root[1]<300 and same(url,root[0]) and 'html' in root[2].get('content-type','').lower() else soup
+        menu_base=root[0] if menu_soup is not soup else url
+    else:
+        menu_soup=soup; menu_base=url
+    menu,fallback=menu_candidates(menu_soup,menu_base)
+    # Select the first ten menu destinations, counting the entry page if it is
+    # among them. Fill remaining menu slots from other internal links if needed.
+    selected=[]; seen={page_key(url)}
+    menu_targets=menu[:LIMIT]
+    menu_entry=any(page_key(x['url'])==page_key(url) for x in menu_targets)
+    target_count=LIMIT-1 if menu_entry else LIMIT
+    for source,items in [('Menu',menu_targets),('Other internal link',fallback)]:
+        for candidate in items:
+            key=page_key(candidate['url'])
+            if key in seen: continue
+            seen.add(key); selected.append(dict(candidate,source=source))
+            if len(selected)>=target_count: break
+        if len(selected)>=target_count: break
+    candidates=[x['url'] for x in menu+fallback]
     records=[(url,status,h,html)]
-    if can_sample:
-        for u in candidates:
-            if len(records)>=LIMIT or time.monotonic()-start>22: break
-            if rp.can_fetch(UA,u):
-                item=safe(u)
-                if item and same(url,item[0]) and 'html' in item[2].get('content-type','').lower(): records.append(item)
+    coverage=[dict(url=url,label='Submitted page',source='Entry page',status='Assessed',http_status=status)]
+    # Bound crawl duration and number of requests; use small batches to preserve
+    # navigation order and avoid excessive requests to any one site.
+    for offset in range(0,len(selected),2):
+        batch=selected[offset:offset+2]
+        eligible=[]
+        for item in batch:
+            if not can_sample or not rp.can_fetch(UA,item['url']):
+                coverage.append(dict(item,status='Not assessed – robots rules',http_status=None))
+            elif time.monotonic()-start>38:
+                coverage.append(dict(item,status='Not assessed – time budget',http_status=None))
+            else: eligible.append(item)
+        if not eligible: continue
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results=list(executor.map(safe,[i['url'] for i in eligible]))
+        for item,result in zip(eligible,results):
+            if result is None:
+                coverage.append(dict(item,status='Not assessed – retrieval failed',http_status=None))
+            elif not same(url,result[0]):
+                coverage.append(dict(item,status='Not assessed – external redirect',http_status=result[1]))
+            elif not 200<=result[1]<300:
+                coverage.append(dict(item,status='HTTP error',http_status=result[1]))
+            elif 'html' not in result[2].get('content-type','').lower():
+                coverage.append(dict(item,status='Not assessed – non-HTML response',http_status=result[1]))
+            elif any(page_key(x[0])==page_key(result[0]) for x in records):
+                coverage.append(dict(item,status='Not assessed – duplicate destination',http_status=result[1]))
+            else:
+                records.append(result); coverage.append(dict(item,status='Assessed',http_status=result[1],final_url=result[0]))
+    order={page_key(x['url']):i for i,x in enumerate([{'url':url}]+selected)}
+    coverage.sort(key=lambda x:order.get(page_key(x['url']),999))
     for u,st,headers,body in records:
         s=BeautifulSoup(body,'html.parser'); title=s.title.get_text(' ',strip=True) if s.title else ''; desc=s.select_one('meta[name="description" i]'); desc=desc.get('content','').strip() if desc else ''; directives=' '.join(m.get('content','') for m in s.select('meta[name="robots" i],meta[name="googlebot" i]'))+' '+headers.get('x-robots-tag',''); noindex=bool(re.search(r'\b(noindex|none)\b',directives,re.I)); canonical=s.select_one('link[rel="canonical"]'); canon=canonical.get('href','') if canonical else ''; headings=[x.get_text(' ',strip=True) for x in s.select('h1')]; imgs=s.select('img'); missing=sum(not x.has_attr('alt') for x in imgs); schema=s.select('script[type="application/ld+json"]'); invalid=0
         for block in schema:
             try: json.loads(block.get_text())
             except Exception: invalid+=1
-        text=s.get_text(' ',strip=True); pages.append(dict(url=u,status=st,title=title,description=desc,headings=headings,noindex=noindex,canonical=canon,images=len(imgs),missing_alt=missing,schema=len(schema),invalid_schema=invalid,viewport=bool(s.select_one('meta[name="viewport" i]')),words=len(text.split()),nosnippet=bool(re.search(r'\b(nosnippet|none)\b',directives,re.I)),mixed=bool(s.select('[src^="http://"]'))))
+        text=s.get_text(' ',strip=True); pages.append(dict(url=u,status=st,title=title,description=desc,headings=headings,noindex=noindex,canonical=canon,images=len(imgs),missing_alt=missing,schema=len(schema),invalid_schema=invalid,viewport=bool(s.select_one('meta[name="viewport" i]')),words=len(text.split()),h2_count=len(s.select('h2')),h1_count=len(headings),title_length=len(title),description_length=len(desc),schema_types=sorted(set(re.findall(r'"@type"\s*:\s*"([A-Za-z][A-Za-z0-9]*)"', ' '.join(x.get_text() for x in schema))))[:30],nosnippet=bool(re.search(r'\b(nosnippet|none)\b',directives,re.I)),mixed=bool(s.select('[src^="http://"]'))))
     def check(id,cat,name,pred,fix,priority='Medium'):
         bad=[p['url'] for p in pages if not pred(p)]; add(id,cat,name,not bad,f'{len(pages)-len(bad)}/{len(pages)} sampled pages meet check'+ ('; review: '+', '.join(bad) if bad else ''),fix,priority)
     check('2.02','Technical','Indexing directives',lambda p:not p['noindex'],'Verify that noindex is intentional on affected pages.','Critical')
@@ -100,13 +178,19 @@ def inspect(raw):
     check('14.02','Structured data','JSON-LD syntax',lambda p:p['invalid_schema']==0,'Correct invalid JSON-LD; syntax does not establish rich result eligibility.')
     check('17.02','AI readiness','Snippet directives',lambda p:not p['nosnippet'],'Review intentional snippet restrictions.','High')
     check('18.02','Security','Insecure resource references',lambda p:not p['mixed'],'Replace insecure resource URLs on HTTPS pages.')
-    check('1.08','Technical','Sampled HTTP status',lambda p:200<=p['status']<300,'Resolve errors on important pages.','High')
+    failed=[x['url'] for x in coverage if x['status']=='HTTP error']
+    incomplete=[x['url'] for x in coverage if x['status'].startswith('Not assessed')]
+    add('1.08','Technical','Sampled HTTP status',False if failed or not 200<=status<300 else None if incomplete else True,
+        'HTTP errors: '+(', '.join(failed) or 'none observed')+'; unassessed menu targets: '+str(len(incomplete)),
+        'Investigate error responses on important menu pages.','High')
+    check('4.05','On-page','Secondary heading presence',lambda p:p['h2_count']>0,'Use descriptive subheadings where helpful for longer pages.','Low')
+    check('4.06','On-page','Non-empty primary headings',lambda p:p['h1_count']>0 and all(p['headings']),'Provide meaningful heading text.','Medium')
     for key,id,name in [('title','4.01b','Duplicate sampled titles'),('description','4.03b','Duplicate sampled descriptions')]:
         vals=[p[key].casefold() for p in pages if p[key]]; add(id,'On-page',name,None if len(vals)<2 else len(vals)==len(set(vals)),f'{len(vals)} populated values; {len(set(vals))} unique','Review duplicate metadata.')
     add('3.02','Architecture','Discoverable internal links',bool(candidates),f'{len(candidates)} distinct candidate links from entry page','Link important services from clear navigation.','High')
     add('8.03','Trust','Contact links',bool(soup.select('a[href^="tel:"],a[href^="mailto:"]')) or any('contact' in a['href'].lower() for a in soup.select('a[href]')),'Contact link pattern on entry page','Make contact details easy to locate.')
     for id,cat,name in [('2.01','Technical','Actual Google indexing'),('7.04','Trust','First-hand expertise'),('9.03','Authority','Backlink quality'),('11.01','Local','Google Business Profile verification'),('19.01','Visibility','Google impressions'),('17.09','AI readiness','AI Overview citations'),('21.05','Medical','Clinical accuracy')]: add(id,cat,name,None,'Requires authorised data or expert assessment.','Request comprehensive audit.','High')
-    return dict(url=url,pages=pages,findings=findings,scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement.')
+    return dict(url=url,pages=pages,findings=findings,coverage=coverage,menu_candidates=len(menu),sample_limit=LIMIT,sampling_method='First ten distinct same-host menu destinations, prioritising main menu links before nested items; the submitted page is included if listed, otherwise assessed separately. Other internal links may fill spare places. Skipped targets are shown.',generated_at=datetime.now(timezone.utc).isoformat(),scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement. Navigation priority is inferred from HTML hierarchy and order, not measured visual order.')
 @app.after_request
 def headers(r):
     r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'; r.headers.setdefault('Content-Security-Policy',"frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"); return r
@@ -125,9 +209,32 @@ def audit():
     try:
         raw=(request.get_json(silent=True) or {}).get('url',''); result=inspect(raw)
         if os.getenv('PAGESPEED_API_KEY'):
-            try:
-                data=requests.get('https://www.googleapis.com/pagespeedonline/v5/runPagespeed',params={'url':result['url'],'strategy':'mobile','key':os.environ['PAGESPEED_API_KEY']},timeout=35).json(); score=data['lighthouseResult']['categories']['performance']['score']; result['performance']=round(score*100)
-            except Exception: result['performance']=None
+            def performance(strategy):
+                try:
+                    response=requests.get('https://www.googleapis.com/pagespeedonline/v5/runPagespeed',
+                        params={'url':result['url'],'strategy':strategy,'key':os.environ['PAGESPEED_API_KEY']},timeout=30)
+                    response.raise_for_status()
+                    data=response.json(); lh=data['lighthouseResult']; audits=lh.get('audits',{})
+                    def metric(key):
+                        value=audits.get(key,{}).get('numericValue')
+                        return value if isinstance(value,(int,float)) else None
+                    opportunities=[]
+                    for key in ('render-blocking-resources','render-blocking-insight','unused-javascript','unused-css-rules','uses-optimized-images','image-delivery-insight','modern-image-formats','server-response-time'):
+                        entry=audits.get(key,{})
+                        if entry.get('score') is not None and entry['score']<0.9:
+                            opportunities.append({'title':entry.get('title',key),'detail':entry.get('displayValue',''),'id':key})
+                    field=data.get('loadingExperience',{}).get('metrics',{})
+                    field_values={k:field[k].get('percentile') for k in ('LARGEST_CONTENTFUL_PAINT_MS','CUMULATIVE_LAYOUT_SHIFT_SCORE','INTERACTION_TO_NEXT_PAINT') if k in field}
+                    return dict(score=round(lh['categories']['performance']['score']*100),
+                                lcp=metric('largest-contentful-paint'),cls=metric('cumulative-layout-shift'),
+                                tbt=metric('total-blocking-time'),fcp=metric('first-contentful-paint'),
+                                opportunities=opportunities,field=field_values)
+                except Exception:
+                    return None
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                mobile,desktop=executor.map(performance,('mobile','desktop'))
+            result['performance']=mobile['score'] if mobile else None
+            result['performance_details']={'mobile':mobile,'desktop':desktop}
         return jsonify(result)
     except ValueError as e: return jsonify(error=str(e)),400
     except Exception: return jsonify(error='Unable to retrieve this website. Check the address or try another public site.'),502
