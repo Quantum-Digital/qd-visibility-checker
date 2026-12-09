@@ -90,7 +90,7 @@ def menu_candidates(soup, url):
     collect(soup.select('a[href]'),fallback)
     return menu,fallback
 
-def inspect(raw):
+def inspect(raw, fixed_urls=None):
     start=time.monotonic(); url,status,h,html=fetch(normal(raw)); soup=BeautifulSoup(html,'html.parser'); findings=[]; pages=[]
     if 'html' not in h.get('content-type','').lower(): raise ValueError('The address did not return an HTML page.')
     def add(id,cat,name,ok,evidence,fix,priority='Medium'):
@@ -127,9 +127,13 @@ def inspect(raw):
             seen.add(key); selected.append(dict(candidate,source=source))
             if len(selected)>=target_count: break
         if len(selected)>=target_count: break
+    if fixed_urls is not None:
+        if not same(url, fixed_urls[0]):
+            raise ValueError('The entry page now redirects to a different host. Review the migration before comparing.')
+        selected=[dict(url=u,label=urlsplit(u).path or 'Home',source='Locked baseline URL') for u in fixed_urls[1:]]
     candidates=[x['url'] for x in menu+fallback]
     records=[(url,status,h,html)]
-    coverage=[dict(url=url,label='Submitted page',source='Entry page',status='Assessed',http_status=status)]
+    coverage=[dict(url=fixed_urls[0] if fixed_urls else url,final_url=url,label='Submitted page',source='Entry page',status='Assessed' if 200<=status<300 else 'HTTP error',http_status=status)]
     # Bound crawl duration and number of requests; use small batches to preserve
     # navigation order and avoid excessive requests to any one site.
     for offset in range(0,len(selected),2):
@@ -157,7 +161,7 @@ def inspect(raw):
                 coverage.append(dict(item,status='Not assessed – duplicate destination',http_status=result[1]))
             else:
                 records.append(result); coverage.append(dict(item,status='Assessed',http_status=result[1],final_url=result[0]))
-    order={page_key(x['url']):i for i,x in enumerate([{'url':url}]+selected)}
+    order={page_key(x['url']):i for i,x in enumerate([{'url':fixed_urls[0] if fixed_urls else url}]+selected)}
     coverage.sort(key=lambda x:order.get(page_key(x['url']),999))
     for u,st,headers,body in records:
         s=BeautifulSoup(body,'html.parser'); title=s.title.get_text(' ',strip=True) if s.title else ''; desc=s.select_one('meta[name="description" i]'); desc=desc.get('content','').strip() if desc else ''; directives=' '.join(m.get('content','') for m in s.select('meta[name="robots" i],meta[name="googlebot" i]'))+' '+headers.get('x-robots-tag',''); noindex=bool(re.search(r'\b(noindex|none)\b',directives,re.I)); canonical=s.select_one('link[rel="canonical"]'); canon=canonical.get('href','') if canonical else ''; headings=[x.get_text(' ',strip=True) for x in s.select('h1')]; imgs=s.select('img'); missing=sum(not x.has_attr('alt') for x in imgs); schema=s.select('script[type="application/ld+json"]'); invalid=0
@@ -190,12 +194,15 @@ def inspect(raw):
     add('3.02','Architecture','Discoverable internal links',bool(candidates),f'{len(candidates)} distinct candidate links from entry page','Link important services from clear navigation.','High')
     add('8.03','Trust','Contact links',bool(soup.select('a[href^="tel:"],a[href^="mailto:"]')) or any('contact' in a['href'].lower() for a in soup.select('a[href]')),'Contact link pattern on entry page','Make contact details easy to locate.')
     for id,cat,name in [('2.01','Technical','Actual Google indexing'),('7.04','Trust','First-hand expertise'),('9.03','Authority','Backlink quality'),('11.01','Local','Google Business Profile verification'),('19.01','Visibility','Google impressions'),('17.09','AI readiness','AI Overview citations'),('21.05','Medical','Clinical accuracy')]: add(id,cat,name,None,'Requires authorised data or expert assessment.','Request comprehensive audit.','High')
-    return dict(url=url,pages=pages,findings=findings,coverage=coverage,menu_candidates=len(menu),sample_limit=LIMIT,sampling_method='First ten distinct same-host menu destinations, prioritising main menu links before nested items; the submitted page is included if listed, otherwise assessed separately. Other internal links may fill spare places. Skipped targets are shown.',generated_at=datetime.now(timezone.utc).isoformat(),scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement. Navigation priority is inferred from HTML hierarchy and order, not measured visual order.')
+    return dict(url=url,pages=pages,findings=findings,coverage=coverage,menu_candidates=len(menu),sample_limit=LIMIT,sampling_method='Locked baseline URLs; skipped targets are shown.' if fixed_urls is not None else 'First ten distinct same-host menu destinations, prioritising main menu links before nested items; the submitted page is included if listed, otherwise assessed separately. Other internal links may fill spare places. Skipped targets are shown.',generated_at=datetime.now(timezone.utc).isoformat(),scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement. Navigation priority is inferred from HTML hierarchy and order, not measured visual order.')
 @app.after_request
 def headers(r):
     r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'; r.headers.setdefault('Content-Security-Policy',"frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"); return r
 @app.get('/')
 def home(): return send_from_directory('public','index.html')
+@app.get('/tracker')
+def tracker(): return send_from_directory('public','tracker.html')
+
 @app.post('/api/audit')
 def audit():
     key=request.remote_addr; now=time.monotonic()
@@ -207,7 +214,19 @@ def audit():
         hits[key].append(now)
     if not slots.acquire(False): return jsonify(error='Audit capacity is busy. Try again shortly.'),429
     try:
-        raw=(request.get_json(silent=True) or {}).get('url',''); result=inspect(raw)
+        request.max_content_length=12000
+        payload=request.get_json(silent=True)
+        if not isinstance(payload,dict) or not isinstance(payload.get('url'),str):
+            raise ValueError('Enter a public website address.')
+        raw=payload['url']
+        fixed=payload.get('fixed_urls')
+        if fixed is not None:
+            if not isinstance(fixed,list) or not 1<=len(fixed)<=LIMIT+1 or any(not isinstance(u,str) or len(u)>800 for u in fixed):
+                raise ValueError('Invalid baseline URL list.')
+            fixed=[normal(u) for u in fixed]
+            if normal(raw)!=fixed[0] or any(not same(fixed[0],u) or urlsplit(u).query for u in fixed) or len({page_key(u) for u in fixed})!=len(fixed):
+                raise ValueError('Baseline URLs must be unique, query-free and on the same host.')
+        result=inspect(raw,fixed)
         if os.getenv('PAGESPEED_API_KEY'):
             def performance(strategy):
                 try:
@@ -259,7 +278,7 @@ def gsc_current():
         return gsc_sessions.get(session.get("gsc_sid"))
 @app.after_request
 def private_headers(response):
-    if request.path.startswith(("/oauth/", "/advanced", "/api/gsc/")):
+    if request.path.startswith(("/oauth/", "/advanced", "/api/gsc/", "/tracker")):
         response.headers["Cache-Control"] = "no-store, private"
         response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"
     return response
