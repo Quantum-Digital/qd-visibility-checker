@@ -280,6 +280,14 @@ def audit():
 
 @app.post('/api/baseline-backup')
 def baseline_delivery():
+    key='baseline-backup:'+str(request.remote_addr)
+    now=time.monotonic()
+    with lock:
+        for k in list(hits):
+            while hits[k] and now-hits[k][0]>3600: hits[k].popleft()
+            if not hits[k]: del hits[k]
+        if len(hits[key])>=12: return jsonify(error='Hourly backup delivery limit reached. Export JSON manually.'),429
+        hits[key].append(now)
     request.max_content_length=baseline_backup.MAX_TOKEN_BYTES+1024
     data=request.get_json(silent=True)
     if not isinstance(data,dict):
