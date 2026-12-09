@@ -224,6 +224,8 @@ def audit():
             if not isinstance(fixed,list) or not 1<=len(fixed)<=LIMIT+1 or any(not isinstance(u,str) or len(u)>800 for u in fixed):
                 raise ValueError('Invalid baseline URL list.')
             fixed=[normal(u) for u in fixed]
+            if any(re.search(r'logout|delete|unsubscribe|checkout|cart|admin|login|wp-json',urlsplit(u).path,re.I) for u in fixed[1:]):
+                raise ValueError('Baseline URL list includes unsupported action or administrative paths.')
             if normal(raw)!=fixed[0] or any(not same(fixed[0],u) or urlsplit(u).query for u in fixed) or len({page_key(u) for u in fixed})!=len(fixed):
                 raise ValueError('Baseline URLs must be unique, query-free and on the same host.')
         result=inspect(raw,fixed)
@@ -231,7 +233,7 @@ def audit():
             def performance(strategy):
                 try:
                     response=requests.get('https://www.googleapis.com/pagespeedonline/v5/runPagespeed',
-                        params={'url':result['url'],'strategy':strategy,'key':os.environ['PAGESPEED_API_KEY']},timeout=30)
+                        params={'url':result['url'],'strategy':strategy,'key':os.environ['PAGESPEED_API_KEY'],'category':['PERFORMANCE','ACCESSIBILITY','BEST_PRACTICES','SEO']},timeout=30)
                     response.raise_for_status()
                     data=response.json(); lh=data['lighthouseResult']; audits=lh.get('audits',{})
                     def metric(key):
@@ -244,7 +246,11 @@ def audit():
                             opportunities.append({'title':entry.get('title',key),'detail':entry.get('displayValue',''),'id':key})
                     field=data.get('loadingExperience',{}).get('metrics',{})
                     field_values={k:field[k].get('percentile') for k in ('LARGEST_CONTENTFUL_PAINT_MS','CUMULATIVE_LAYOUT_SHIFT_SCORE','INTERACTION_TO_NEXT_PAINT') if k in field}
-                    return dict(score=round(lh['categories']['performance']['score']*100),
+                    def category_score(name):
+                        value=lh.get('categories',{}).get(name,{}).get('score')
+                        return round(value*100) if isinstance(value,(int,float)) else None
+                    return dict(score=category_score('performance'),accessibility=category_score('accessibility'),
+                                best_practices=category_score('best-practices'),seo=category_score('seo'),
                                 lcp=metric('largest-contentful-paint'),cls=metric('cumulative-layout-shift'),
                                 tbt=metric('total-blocking-time'),fcp=metric('first-contentful-paint'),
                                 opportunities=opportunities,field=field_values)
