@@ -55,3 +55,12 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 #controls{scroll-margin-top:16px}
 .qd-hero form{box-shadow:none}
 @media(max-width:480px){.qd-hero .cta{display:block;text-align:center}}
+
+/* Combined landing page: two matching feature panels, separated by a simple white section. */
+#improvement-tracker{margin:22px 0 0;scroll-margin-top:16px}
+.qd-tracker-intro h2#improvement-heading{font-family:Arial,sans-serif;font-size:clamp(26px,3.3vw,33px);font-weight:700;line-height:1.2;letter-spacing:-.025em;margin:8px 0 14px;color:var(--qd-navy)}
+main>section.qd-service-section{background:#fff;border:0;border-radius:0;margin:20px 0 0;padding:clamp(16px,3vw,28px) clamp(22px,4vw,40px)}
+main>section.qd-service-section h2{margin:0 0 10px;font-size:clamp(20px,2.5vw,24px);line-height:1.3}
+main>section.qd-service-section p{margin:0 0 14px}
+main>section.qd-service-section .small{margin:12px 0 0}
+@media print{#improvement-tracker,main>section.qd-service-section{display:none!important}}
