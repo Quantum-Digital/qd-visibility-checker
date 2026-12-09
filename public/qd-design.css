@@ -1,0 +1,48 @@
+/* Shared visual language for the public audit and improvement tracker. */
+:root{--qd-navy:#112c50;--qd-blue:#28678c;--qd-bg:#f4f7fb;--qd-border:#dce5ed;--qd-ink:#304861;--qd-muted:#526779}
+*{box-sizing:border-box}
+body{background:var(--qd-bg);color:var(--qd-ink);font-family:Montserrat,Arial,sans-serif;line-height:1.6}
+main{max-width:1100px;padding:26px 18px 32px}
+.qd-top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;padding:0 0 22px}
+.qd-wordmark{color:var(--qd-navy);font-size:16px;line-height:1.15;letter-spacing:.08em;font-weight:800;text-decoration:none}
+.qd-wordmark small{display:block;color:var(--qd-muted);font-size:11px;letter-spacing:.025em;font-weight:500;margin-top:5px}
+.qd-nav{display:flex;gap:5px;flex-wrap:wrap}
+.qd-nav a{color:var(--qd-navy);font-size:13px;text-decoration:none;font-weight:700;padding:9px 12px;border:1px solid transparent;border-radius:6px}
+.qd-nav a[aria-current=page]{background:white;border-color:var(--qd-border)}
+.qd-nav a:hover{background:#e8eff6}
+.qd-hero.hero,.qd-hero{background:var(--qd-bg);color:var(--qd-ink);border:1px solid var(--qd-border);border-radius:12px;padding:clamp(22px,4vw,44px);margin:0}
+.qd-hero h1{color:var(--qd-navy);font-size:clamp(27px,4vw,40px);font-weight:750;line-height:1.2;max-width:820px;letter-spacing:-.025em;margin:8px 0 14px}
+.qd-hero .eyebrow,.report-kicker,.qd-kicker{color:var(--qd-blue);font-size:12px;letter-spacing:.12em;font-weight:700;text-transform:uppercase;margin:0 0 10px}
+.qd-hero p{max-width:820px;margin:0 0 16px;color:var(--qd-ink)}
+.qd-hero .small,.qd-hero .note{color:var(--qd-muted);font-size:12px;margin:12px 0 0}
+.qd-hero a:not(.cta){color:var(--qd-blue)}
+.qd-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:24px 0}
+.qd-step{background:white;border:1px solid var(--qd-border);border-radius:8px;padding:18px;min-width:0}
+.qd-step .qd-kicker{font-size:12px;margin:0 0 7px;letter-spacing:.055em}
+.qd-step h2,.qd-step h3{color:var(--qd-navy);font-size:17px;margin:0 0 6px;line-height:1.35}
+.qd-step p{color:var(--qd-ink);font-size:14px;margin:0}
+h2,h3{color:var(--qd-navy)}
+.qd-hero form{padding:20px;background:white;border:1px solid var(--qd-border);border-radius:8px;margin-top:20px;gap:10px}
+.qd-hero form label{color:var(--qd-navy);font-size:14px;font-weight:700}
+input,select,textarea{border:1px solid #b6c5d4;border-radius:6px;color:var(--qd-navy);max-width:100%;min-width:0}
+button,.cta{background:var(--qd-navy);color:white;border-radius:6px;padding:14px 20px;line-height:1.4;font-weight:700}
+button:not(:disabled):hover,.cta:hover{background:#244971;color:white}
+button.secondary,button.secondary-button{background:#e5edf5;color:var(--qd-navy)}
+button.secondary:not(:disabled):hover,button.secondary-button:not(:disabled):hover{background:#d5e3ef;color:var(--qd-navy)}
+section.panel,#report{border-color:var(--qd-border);border-radius:10px}
+section.panel{padding:clamp(18px,3vw,28px)}
+section.panel>h2:first-child{margin-top:0}
+.metric{background:#edf3f9;border:1px solid #e1e9f1;border-radius:8px}
+.metric strong{color:var(--qd-navy)}
+.metric-review{background:#fff4e6}
+.report-overview{border-top-color:var(--qd-navy)!important}
+.coverage-table th,th{background:var(--qd-navy)}
+.qd-note{font-size:13px;color:var(--qd-muted)}
+#project-form{background:#f4f7fb;border:1px solid var(--qd-border);border-radius:8px;padding:18px;margin:16px 0}
+#actions>h2{border-top:1px solid var(--qd-border);padding-top:20px}
+#status:empty{padding:0;margin:0}
+#status:not(:empty){color:var(--qd-navy);background:#e7f0f8;border-radius:8px;padding:12px;margin:12px 0;overflow-wrap:anywhere}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--qd-blue);outline-offset:3px}
+@media(max-width:800px){.qd-steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){main{padding:12px}.qd-steps{grid-template-columns:1fr;gap:8px}.qd-step{padding:14px}.qd-top{padding-bottom:14px}.qd-nav{width:100%}.qd-nav a{flex:1;text-align:center;padding:9px 6px}.qd-hero form{padding:14px}.qd-hero form input{width:100%;flex-basis:100%}.qd-hero form button{width:100%}}
+@media print{main{max-width:none;padding:0}.qd-top,.qd-hero,.qd-steps,.qd-no-print{display:none!important}body{background:white;font-family:Arial,sans-serif}section.panel{padding:12px 0}#report .metric{break-inside:avoid}#report .coverage-table th,#report th{background:#e1ebf1;color:var(--qd-navy)}}
