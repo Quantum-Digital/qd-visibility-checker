@@ -36,7 +36,7 @@ def project_metadata(value):
         raise ValueError('Invalid project identifier.')
     client=value.get('client')
     purpose=value.get('purpose')
-    if not isinstance(client,str) or not 1<=len(client.strip())<=120 or purpose not in PURPOSES:
+    if not isinstance(client,str) or not 1<=len(client.strip())<=120 or not isinstance(purpose,str) or purpose not in PURPOSES:
         raise ValueError('Invalid backup project details.')
     return {'id':ident,'client':client.strip(),'purpose':purpose}
 
