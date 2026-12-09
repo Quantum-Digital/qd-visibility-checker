@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from flask import Flask, request, jsonify, send_from_directory
 from bs4 import BeautifulSoup
 import requests
+import baseline_backup
 app=Flask(__name__,static_folder='public',static_url_path='/static'); app.config['MAX_CONTENT_LENGTH']=4096
 app.config.update(
     SECRET_KEY=os.getenv("FLASK_SECRET_KEY"),
@@ -220,6 +221,13 @@ def audit():
             raise ValueError('Enter a public website address.')
         raw=payload['url']
         fixed=payload.get('fixed_urls')
+        backup_meta=None
+        if payload.get('baseline_backup') is not None:
+            if fixed is not None or not baseline_backup.authorised(request.headers.get('X-QD-Staff-Key','')):
+                return jsonify(error='Automatic backup is not configured or the staff backup code is incorrect.'),403
+            backup_meta=baseline_backup.project_metadata(payload['baseline_backup'])
+            if not baseline_backup.clean_url(normal(raw)):
+                raise ValueError('Use a public website URL without query parameters.')
         if fixed is not None:
             if not isinstance(fixed,list) or not 1<=len(fixed)<=LIMIT+1 or any(not isinstance(u,str) or len(u)>800 for u in fixed):
                 raise ValueError('Invalid baseline URL list.')
@@ -260,10 +268,35 @@ def audit():
                 mobile,desktop=executor.map(performance,('mobile','desktop'))
             result['performance']=mobile['score'] if mobile else None
             result['performance_details']={'mobile':mobile,'desktop':desktop}
+        if backup_meta is not None:
+            try:
+                result['backup_token']=baseline_backup.issue_token(backup_meta,normal(raw),result)
+            except ValueError:
+                result['backup_warning']='Automatic backup could not be prepared. Export the local JSON file manually.'
         return jsonify(result)
     except ValueError as e: return jsonify(error=str(e)),400
     except Exception: return jsonify(error='Unable to retrieve this website. Check the address or try another public site.'),502
     finally: slots.release()
+
+@app.post('/api/baseline-backup')
+def baseline_delivery():
+    key='baseline-backup:'+str(request.remote_addr)
+    now=time.monotonic()
+    with lock:
+        for k in list(hits):
+            while hits[k] and now-hits[k][0]>3600: hits[k].popleft()
+            if not hits[k]: del hits[k]
+        if len(hits[key])>=12: return jsonify(error='Hourly backup delivery limit reached. Export JSON manually.'),429
+        hits[key].append(now)
+    request.max_content_length=baseline_backup.MAX_TOKEN_BYTES+1024
+    data=request.get_json(silent=True)
+    if not isinstance(data,dict):
+        return jsonify(error='Invalid backup request.'),400
+    try:
+        result=baseline_backup.deliver(data.get('token'))
+        return jsonify(result)
+    except ValueError as e:
+        return jsonify(error=str(e)),400
 
 # Short-lived, server-side credentials. Single-worker deployment only.
 gsc_sessions = {}
@@ -284,7 +317,7 @@ def gsc_current():
         return gsc_sessions.get(session.get("gsc_sid"))
 @app.after_request
 def private_headers(response):
-    if request.path.startswith(("/oauth/", "/advanced", "/api/gsc/", "/tracker")):
+    if request.path.startswith(("/oauth/", "/advanced", "/api/gsc/", "/tracker", "/api/baseline-backup")):
         response.headers["Cache-Control"] = "no-store, private"
         response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"
     return response
