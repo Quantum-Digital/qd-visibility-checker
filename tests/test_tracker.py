@@ -36,7 +36,7 @@ class TrackerTests(unittest.TestCase):
 
     def test_reject_cross_host_fixed_list(self):
         with app.test_client() as client:
-            result=client.post('/api/audit',json={'url':BASE+'/', 'fixed_urls':[BASE+'/', 'https://other.example/']})
+            result=client.post('/api/tracker/audit',json={'url':BASE+'/', 'fixed_urls':[BASE+'/', 'https://other.example/']})
             self.assertEqual(result.status_code,400)
 
 if __name__=='__main__':

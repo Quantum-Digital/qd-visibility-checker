@@ -40,9 +40,9 @@ class BackupTests(unittest.TestCase):
         get.assert_not_called()
 
     @patch.dict(os.environ,ENV)
-    def test_public_audit_cannot_request_backup_without_key(self):
+    def test_tracker_cannot_request_backup_without_key(self):
         with app.test_client() as client:
-            response=client.post('/api/audit',json={'url':URL,'baseline_backup':META},environ_base={'REMOTE_ADDR':'198.51.100.10'})
+            response=client.post('/api/tracker/audit',json={'url':URL,'baseline_backup':META},environ_base={'REMOTE_ADDR':'198.51.100.10'})
             self.assertEqual(response.status_code,403)
 
     @patch.dict(os.environ,ENV)
@@ -50,7 +50,7 @@ class BackupTests(unittest.TestCase):
     def test_baseline_issues_token_only_for_staff(self,inspect):
         with patch.dict(os.environ,{'PAGESPEED_API_KEY':''}):
             with app.test_client() as client:
-                response=client.post('/api/audit',json={'url':URL,'baseline_backup':META},headers={'X-QD-Staff-Key':'s'*32},environ_base={'REMOTE_ADDR':'198.51.100.11'})
+                response=client.post('/api/tracker/audit',json={'url':URL,'baseline_backup':META},headers={'X-QD-Staff-Key':'s'*32},environ_base={'REMOTE_ADDR':'198.51.100.11'})
                 self.assertEqual(response.status_code,200)
                 self.assertIn('backup_token',response.json)
                 self.assertEqual(bb.serializer().loads(response.json['backup_token'])['project']['snapshots'][0],RESULT)
