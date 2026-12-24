@@ -124,6 +124,65 @@ const limitations=el("section",undefined,"panel");limitations.id="report-section
 const actions=el("section",undefined,"panel report-actions");report.append(actions);actions.id="report-section-11";actions.append(el("h2","11. Next steps"),el("p","Print or save this report as a PDF, or download the underlying assessment data."));const print=el("button","Print / save as PDF");print.type="button";print.addEventListener("click",()=>window.print());const btn=el("button","Download assessment (JSON)","secondary-button");btn.type="button";btn.addEventListener("click",()=>{const u=URL.createObjectURL(new Blob([JSON.stringify(last,null,2)],{type:"application/json"}));const a=el("a");a.href=u;a.download="quantum-digital-assessment.json";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);});const next=el("a","Request a personalised review","cta");next.href=qdReviewHref();next.dataset.qdReview="true";next.target="_blank";next.rel="noopener noreferrer";actions.append(print,btn,next,el("p","Optional: request a personalised review for additional insights and recommendations.","small"));
 }
 let printState=[];window.addEventListener("beforeprint",()=>{printState=[...document.querySelectorAll("#report details")].map(d=>[d,d.open]);for(const [d] of printState)d.open=true;});window.addEventListener("afterprint",()=>{for(const [d,open] of printState)d.open=open;});
+// Analytics is optional, standalone only, and never reads form fields.
+function qdStandaloneAnalytics(){
+  const noop={complete(){}};
+  if(window.parent!==window||window.location.origin!=="https://audit.quantumdigital.com.au"||window.location.pathname!=="/")return noop;
+  const id="G-J0S5ZFKCZ1", storageKey="qd_checker_analytics_v1";
+  let choice="", started=false;
+  try{choice=localStorage.getItem(storageKey)||"";}catch{}
+  const nav=document.querySelector("main > nav");
+  if(!nav)return noop;
+  const panel=document.createElement("section");panel.className="panel";panel.id="qd-analytics-preferences";panel.setAttribute("aria-label","Optional website analytics");
+  panel.style.cssText="padding:12px 16px;margin:0 0 16px";
+  const description=document.createElement("p");description.className="small";description.style.margin="0 0 8px";
+  const accept=document.createElement("button");accept.type="button";accept.textContent="Allow analytics";
+  const decline=document.createElement("button");decline.type="button";decline.className="secondary-button";decline.textContent="Decline analytics";
+  for(const b of [accept,decline])b.style.cssText="padding:8px 12px;margin:0 8px 4px 0;font-size:14px";
+  panel.append(description,accept,decline);nav.after(panel);
+  const consentDefaults={ad_storage:"denied",ad_user_data:"denied",ad_personalization:"denied",analytics_storage:"denied"};
+  const cleanUrl=new URL("https://audit.quantumdigital.com.au/");
+  for(const k of ["utm_source","utm_medium","utm_campaign"]){const v=qdAttribution["qd_"+k];if(v)cleanUrl.searchParams.set(k,v);}
+  let referrer="";
+  try{const u=new URL(document.referrer);if(["http:","https:"].includes(u.protocol))referrer=u.origin+"/";}catch{}
+  function tag(){window.dataLayer.push(arguments);}
+  function updateLabel(){
+    description.textContent=choice==="granted"?"Optional Google Analytics is enabled. You can decline at any time.":choice==="denied"?"Optional Google Analytics is disabled. Your assessment works normally.":"Allow optional Google Analytics to measure visits and completed assessments? Your assessment works whether you allow or decline. Contact details and the website you assess are not sent to Analytics.";
+    accept.disabled=choice==="granted";decline.disabled=choice==="denied";
+  }
+  function start(){
+    if(started){window["ga-disable-"+id]=false;tag("consent","update",{...consentDefaults,analytics_storage:"granted"});return;}
+    started=true;window["ga-disable-"+id]=false;window.dataLayer=window.dataLayer||[];
+    tag("consent","default",consentDefaults);
+    tag("consent","update",{...consentDefaults,analytics_storage:"granted"});
+    tag("set","ads_data_redaction",true);
+    tag("js",new Date());
+    tag("config",id,{send_page_view:false,allow_google_signals:false,allow_ad_personalization_signals:false,
+      cookie_prefix:"qdchecker",cookie_domain:"audit.quantumdigital.com.au",cookie_flags:"SameSite=Lax;Secure",
+      page_location:cleanUrl.href,page_referrer:referrer,page_title:"Website Visibility Checker | Quantum Digital"});
+    tag("event","page_view",{send_to:id,page_location:cleanUrl.href,page_referrer:referrer});
+    const script=document.createElement("script");script.async=true;script.src="https://www.googletagmanager.com/gtag/js?id="+id;document.head.append(script);
+  }
+  function select(value){
+    choice=value;try{localStorage.setItem(storageKey,value);}catch{}
+    if(value==="granted")start();
+    else if(started){
+      window["ga-disable-"+id]=true;tag("consent","update",consentDefaults);
+      // Remove only cookies belonging to this isolated checker analytics tag.
+      for(const entry of document.cookie.split(";")){
+        const name=entry.split("=")[0].trim();
+        if(/^qdchecker_/.test(name)){document.cookie=name+"=; Max-Age=0; Path=/; Secure; SameSite=Lax";document.cookie=name+"=; Max-Age=0; Path=/; Domain=audit.quantumdigital.com.au; Secure; SameSite=Lax";}
+      }
+    }
+    updateLabel();
+  }
+  accept.addEventListener("click",()=>select("granted"));decline.addEventListener("click",()=>select("denied"));
+  updateLabel();if(choice==="granted")start();
+  return {complete(){if(started&&choice==="granted")tag("event","qd_seo_assessment_complete",{send_to:id,page_location:cleanUrl.href,page_referrer:referrer});}};
+}
+let qdDirectAnalytics={complete(){}};
+try{qdDirectAnalytics=qdStandaloneAnalytics();}catch{/* Analytics must never prevent an assessment. */}
+
 const QD_COMPLETION_EVENT='qd_seo_assessment_complete';
 function qdSendCompletion(){
   if(!intakeAttempt||intakeAttempt.conversionSent)return;
@@ -131,8 +190,7 @@ function qdSendCompletion(){
   if(window.parent!==window){
     for(const origin of QD_PARENT_ORIGINS)window.parent.postMessage({type:'qd:checker-assessment-complete'},origin);
   }else{
-    window.dataLayer=window.dataLayer||[];
-    window.dataLayer.push({event:QD_COMPLETION_EVENT});
+    try{qdDirectAnalytics.complete();}catch{/* Keep the assessment available if Analytics fails. */}
   }
 }
 let intakeAttempt=null;
