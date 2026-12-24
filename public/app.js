@@ -124,6 +124,17 @@ const limitations=el("section",undefined,"panel");limitations.id="report-section
 const actions=el("section",undefined,"panel report-actions");report.append(actions);actions.id="report-section-11";actions.append(el("h2","11. Next steps"),el("p","Print or save this report as a PDF, or download the underlying assessment data."));const print=el("button","Print / save as PDF");print.type="button";print.addEventListener("click",()=>window.print());const btn=el("button","Download assessment (JSON)","secondary-button");btn.type="button";btn.addEventListener("click",()=>{const u=URL.createObjectURL(new Blob([JSON.stringify(last,null,2)],{type:"application/json"}));const a=el("a");a.href=u;a.download="quantum-digital-assessment.json";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);});const next=el("a","Request a personalised review","cta");next.href=qdReviewHref();next.dataset.qdReview="true";next.target="_blank";next.rel="noopener noreferrer";actions.append(print,btn,next,el("p","Optional: request a personalised review for additional insights and recommendations.","small"));
 }
 let printState=[];window.addEventListener("beforeprint",()=>{printState=[...document.querySelectorAll("#report details")].map(d=>[d,d.open]);for(const [d] of printState)d.open=true;});window.addEventListener("afterprint",()=>{for(const [d,open] of printState)d.open=open;});
+const QD_COMPLETION_EVENT='qd_seo_assessment_complete';
+function qdSendCompletion(){
+  if(!intakeAttempt||intakeAttempt.conversionSent)return;
+  intakeAttempt.conversionSent=true;
+  if(window.parent!==window){
+    for(const origin of QD_PARENT_ORIGINS)window.parent.postMessage({type:'qd:checker-assessment-complete'},origin);
+  }else{
+    window.dataLayer=window.dataLayer||[];
+    window.dataLayer.push({event:QD_COMPLETION_EVENT});
+  }
+}
 let intakeAttempt=null;
 $("audit").addEventListener("input",()=>{if(!$("run").disabled)intakeAttempt=null;});
 $("audit").addEventListener("submit",async e=>{
@@ -135,9 +146,9 @@ $("audit").addEventListener("submit",async e=>{
   for(const control of $("audit").querySelectorAll("input,select"))control.disabled=true;
   $("status").textContent="Registering your request and checking your website…";
   try{
-    const r=await fetch("/api/audit",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...details,...intakeAttempt})});
+    const r=await fetch("/api/audit",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...details,submitted_at:intakeAttempt.submitted_at,attribution:intakeAttempt.attribution})});
     const d=await r.json();if(!r.ok)throw Error(d.error||"Assessment failed.");
-    render(d);$("status").textContent="Assessment complete.";
+    render(d);qdSendCompletion();$("status").textContent=d.assessment_recorded===false?"Assessment complete. We could not confirm our saved copy. You can print or download your assessment.":"Assessment complete.";
   }catch(e){$("status").textContent=e.message||"Assessment unavailable.";}
   finally{for(const control of $("audit").querySelectorAll("input,select"))control.disabled=false;$("run").disabled=false;}
 });
