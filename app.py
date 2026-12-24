@@ -200,7 +200,14 @@ def inspect(raw, fixed_urls=None):
     return dict(url=url,pages=pages,findings=findings,coverage=coverage,menu_candidates=len(menu),sample_limit=LIMIT,sampling_method='Locked baseline URLs; skipped targets are shown.' if fixed_urls is not None else 'First ten distinct same-host menu destinations, prioritising main menu links before nested items; the submitted page is included if listed, otherwise assessed separately. Other internal links may fill spare places. Skipped targets are shown.',generated_at=datetime.now(timezone.utc).isoformat(),scope='Static HTML sample only; no JavaScript rendering or actual Google ranking measurement. Navigation priority is inferred from HTML hierarchy and order, not measured visual order.')
 @app.after_request
 def headers(r):
-    r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'; r.headers.setdefault('Content-Security-Policy',"frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"); return r
+    r.headers['X-Content-Type-Options']='nosniff'; r.headers['Referrer-Policy']='no-referrer'
+    policy="frame-ancestors 'self' https://quantumdigital.com.au https://www.quantumdigital.com.au; default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"
+    # Only the public checker HTML can optionally load the analytics-only Google tag.
+    if request.path == '/' and request.host.split(':')[0] == 'audit.quantumdigital.com.au':
+        policy=policy.replace("script-src 'self'","script-src 'self' https://www.googletagmanager.com").replace("connect-src 'self'","connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com https://*.google.com")
+        policy+="; img-src 'self' https://www.googletagmanager.com https://*.google-analytics.com"
+    r.headers.setdefault('Content-Security-Policy',policy)
+    return r
 @app.get('/')
 def home(): return send_from_directory('public','index.html')
 @app.get('/tracker')
