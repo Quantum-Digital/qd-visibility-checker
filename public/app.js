@@ -1,4 +1,57 @@
 "use strict";
+// Pass only the campaign metadata needed by the existing QD review form.
+// Never send audit URLs, contact information, full referrers or raw click IDs.
+const QD_REVIEW_ROUTE="website_visibility_checker";
+const QD_REVIEW_URL="https://www.quantumdigital.com.au/seo-review";
+const QD_PARENT_ORIGINS=["https://www.quantumdigital.com.au","https://quantumdigital.com.au"];
+const QD_UTMS=["utm_source","utm_medium","utm_campaign","utm_term","utm_content"];
+function qdCleanCampaign(value){
+  const v=String(value||"").trim();
+  return v.length<=120 && /^[a-zA-Z0-9_. +~-]+$/.test(v) && !/\b(?:https?|www)\b/i.test(v) && !/\b[0-9]{7,}\b/.test(v)?v:"";
+}
+function qdCleanHost(value){
+  const host=String(value||"").trim().toLowerCase();
+  return host.length<=120 && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host) && !/(^|\.)quantumdigital\.com\.au$/.test(host) && host!=="qd-visibility-checker.onrender.com"?host:"";
+}
+function qdCleanAttribution(input){
+  const out={};
+  for(const k of QD_UTMS){
+    const v=qdCleanCampaign(input["qd_"+k]||input[k]);if(v)out["qd_"+k]=v;
+  }
+  const host=qdCleanHost(input.qd_referrer_host||input.referrer_host);if(host)out.qd_referrer_host=host;
+  if(input.qd_gclid||input.gclid)out.qd_gclid="present";
+  return out;
+}
+function qdDirectAttribution(search,referrer){
+  const p=Object.fromEntries(new URLSearchParams(search));
+  if(!p.qd_referrer_host && referrer){try{p.qd_referrer_host=new URL(referrer).hostname;}catch{}}
+  return qdCleanAttribution(p);
+}
+let qdAttribution=qdDirectAttribution(window.location.search,document.referrer);
+function qdReviewHref(){
+  const url=new URL(QD_REVIEW_URL);
+  url.searchParams.set("qd_capture_route",QD_REVIEW_ROUTE);
+  for(const [k,v] of Object.entries(qdAttribution))url.searchParams.set(k,v);
+  return url.toString();
+}
+function qdUpdateReviewLinks(){
+  for(const link of document.querySelectorAll("[data-qd-review]"))link.href=qdReviewHref();
+}
+if(window.parent!==window){
+  window.addEventListener("message",event=>{
+    if(event.source!==window.parent||!QD_PARENT_ORIGINS.includes(event.origin)||event.data?.type!=="qd:checker-attribution"||!event.data.attribution||typeof event.data.attribution!=="object")return;
+    qdAttribution={...qdAttribution,...qdCleanAttribution(event.data.attribution)};
+    qdUpdateReviewLinks();
+  });
+  const requestAttribution=()=>{
+    for(const origin of QD_PARENT_ORIGINS)window.parent.postMessage({type:"qd:checker-attribution-request"},origin);
+  };
+  requestAttribution();
+  window.addEventListener("load",requestAttribution,{once:true});
+  window.setTimeout(requestAttribution,500);
+  window.setTimeout(requestAttribution,1500);
+}
+qdUpdateReviewLinks();
 const $=id=>document.getElementById(id);
 const el=(tag,text,cls)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x};
 let last;
@@ -68,7 +121,7 @@ const table=el("table",undefined,"coverage-table"),head=el("thead"),hr=el("tr");
 for(const p of data.coverage||data.pages.map(p=>({url:p.url,label:p.url,source:"Sample",status:"Assessed",http_status:p.status}))){const tr=el("tr"),first=el("td");first.append(el("strong",p.label),el("div",p.url,"small"));tr.append(first,el("td",p.source),el("td",p.status+(p.http_status?" · "+p.http_status:"")));body.append(tr);}table.append(body);const wrap=el("div",undefined,"table-wrap");wrap.append(table);coverage.append(wrap);detail.append(coverage);
 for(const p of data.pages){const d=el("details",undefined,"category-detail");d.append(el("summary",p.title||p.url));block(d,"URL:",p.url);block(d,"Page title:",p.title||"Not detected");block(d,"Meta description:",p.description||"Not detected");block(d,"H1 headings:",(p.headings||[]).join(" | ")||"Not detected");block(d,"Canonical:",p.canonical||"Not detected");block(d,"Images missing alt:",String(p.missing_alt)+" of "+String(p.images));block(d,"JSON-LD blocks:",String(p.schema)+" ("+String(p.invalid_schema)+" invalid)");if(p.schema_types?.length)block(d,"Detected schema types:",p.schema_types.join(", "));detail.append(d);}
 const limitations=el("section",undefined,"panel");limitations.id="report-section-10";limitations.append(el("h2","10. Assessment limitations"),el("p","This report assesses accessible static HTML, not a fully rendered browser crawl. Menu order is inferred from HTML hierarchy and document order, and JavaScript-only navigation may be missed."),el("p","Up to ten menu destinations are selected, plus the submitted page if it is not among those destinations. Blocked, failed, redirected or duplicate destinations may reduce the number assessed. Lighthouse tests only the submitted page."),el("p","Actual search clicks, impressions, rankings, confirmed indexing, backlink quality, clinical accuracy and advertising compliance are not established by this public assessment."));report.append(limitations);
-const actions=el("section",undefined,"panel report-actions");report.append(actions);actions.id="report-section-11";actions.append(el("h2","11. Next steps"),el("p","Print or save this report as a PDF, or download the underlying assessment data."));const print=el("button","Print / save as PDF");print.type="button";print.addEventListener("click",()=>window.print());const btn=el("button","Download assessment (JSON)","secondary-button");btn.type="button";btn.addEventListener("click",()=>{const u=URL.createObjectURL(new Blob([JSON.stringify(last,null,2)],{type:"application/json"}));const a=el("a");a.href=u;a.download="quantum-digital-assessment.json";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);});const next=el("a","Explore Quantum Digital services","cta");next.href="https://www.quantumdigital.com.au/";next.target="_blank";next.rel="noopener";actions.append(print,btn,next);
+const actions=el("section",undefined,"panel report-actions");report.append(actions);actions.id="report-section-11";actions.append(el("h2","11. Next steps"),el("p","Print or save this report as a PDF, or download the underlying assessment data."));const print=el("button","Print / save as PDF");print.type="button";print.addEventListener("click",()=>window.print());const btn=el("button","Download assessment (JSON)","secondary-button");btn.type="button";btn.addEventListener("click",()=>{const u=URL.createObjectURL(new Blob([JSON.stringify(last,null,2)],{type:"application/json"}));const a=el("a");a.href=u;a.download="quantum-digital-assessment.json";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);});const next=el("a","Request a personalised review","cta");next.href=qdReviewHref();next.dataset.qdReview="true";next.target="_blank";next.rel="noopener noreferrer";actions.append(print,btn,next,el("p","Optional: only submitting the separate review request sends an enquiry. Running an automated check does not create a sales lead.","small"));
 }
 let printState=[];window.addEventListener("beforeprint",()=>{printState=[...document.querySelectorAll("#report details")].map(d=>[d,d.open]);for(const [d] of printState)d.open=true;});window.addEventListener("afterprint",()=>{for(const [d,open] of printState)d.open=open;});
 $("audit").addEventListener("submit",async e=>{e.preventDefault();$("run").disabled=true;$("report").hidden=true;$("status").textContent="Checking the first ten navigation destinations and requesting mobile and desktop performance results…";try{const r=await fetch("/api/audit",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:$("url").value})});const d=await r.json();if(!r.ok)throw Error(d.error||"Assessment failed.");render(d);$("status").textContent="Assessment complete.";}catch(e){$("status").textContent=e.message||"Assessment unavailable.";}finally{$("run").disabled=false;}});
