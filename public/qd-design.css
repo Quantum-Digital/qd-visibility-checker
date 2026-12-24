@@ -64,3 +64,16 @@ main>section.qd-service-section h2{margin:0 0 10px;font-size:clamp(20px,2.5vw,24
 main>section.qd-service-section p{margin:0 0 14px}
 main>section.qd-service-section .small{margin:12px 0 0}
 @media print{#improvement-tracker,main>section.qd-service-section{display:none!important}}
+
+/* Public assessment contact gate */
+#audit{display:block;text-align:left}
+#audit .qd-audit-intro h2{margin:0 0 5px;color:var(--qd-navy);font-size:23px}
+#audit .qd-audit-intro p{margin:0 0 18px;color:#526779;font-size:14px}
+.qd-audit-fields{display:grid;grid-template-columns:minmax(100px,.7fr) minmax(0,1fr) minmax(0,1fr);gap:14px}
+#audit .qd-audit-fields label{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:14px}
+#audit input,#audit select{display:block;width:100%;min-width:0;min-height:46px;padding:10px 12px;font:inherit;font-weight:400;background:#fff}
+#audit .qd-intake-privacy{font-size:13px;color:#526779;margin:16px 0 12px;line-height:1.5}
+#audit .qd-intake-privacy a{color:#075c78;text-decoration:underline}
+#audit button{width:100%}
+@media(max-width:640px){.qd-audit-fields{grid-template-columns:1fr 1fr}.qd-audit-fields label:first-child,.qd-audit-fields label:last-child{grid-column:1/-1}}
+@media(max-width:380px){.qd-audit-fields{grid-template-columns:1fr}.qd-audit-fields label{grid-column:1/-1}}
