@@ -13,6 +13,7 @@ from flask import Flask, request, jsonify, send_from_directory
 from bs4 import BeautifulSoup
 import requests
 import baseline_backup
+import checker_intake
 app=Flask(__name__,static_folder='public',static_url_path='/static'); app.config['MAX_CONTENT_LENGTH']=4096
 app.config.update(
     SECRET_KEY=os.getenv("FLASK_SECRET_KEY"),
@@ -206,6 +207,13 @@ def tracker(): return send_from_directory('public','tracker.html')
 
 @app.post('/api/audit')
 def audit():
+    return run_audit(require_contact=True)
+
+@app.post('/api/tracker/audit')
+def tracker_audit():
+    return run_audit(require_contact=False)
+
+def run_audit(require_contact):
     key=request.remote_addr; now=time.monotonic()
     with lock:
         for k in list(hits):
@@ -220,6 +228,17 @@ def audit():
         if not isinstance(payload,dict) or not isinstance(payload.get('url'),str):
             raise ValueError('Enter a public website address.')
         raw=payload['url']
+        if require_contact:
+            if payload.get('fixed_urls') is not None or payload.get('baseline_backup') is not None:
+                raise ValueError('Use the Improvement Tracker for before-and-after reports.')
+            if not raw.strip() or len(raw)>500:
+                raise ValueError('Enter a public website address.')
+            raw=normal(raw)
+            intake=checker_intake.contact_payload(payload,raw)
+            target=urlsplit(raw)
+            public_ips(target.hostname,443 if target.scheme=='https' else 80)
+            if not checker_intake.deliver(intake,requests.post):
+                return jsonify(error='We could not register your assessment request. Please try again shortly.'),503
         fixed=payload.get('fixed_urls')
         backup_meta=None
         if payload.get('baseline_backup') is not None:
