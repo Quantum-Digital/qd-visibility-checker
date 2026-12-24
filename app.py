@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 import requests
 import baseline_backup
 import checker_intake
+import checker_result
 app=Flask(__name__,static_folder='public',static_url_path='/static'); app.config['MAX_CONTENT_LENGTH']=4096
 app.config.update(
     SECRET_KEY=os.getenv("FLASK_SECRET_KEY"),
@@ -287,6 +288,14 @@ def run_audit(require_contact):
                 mobile,desktop=executor.map(performance,('mobile','desktop'))
             result['performance']=mobile['score'] if mobile else None
             result['performance_details']={'mobile':mobile,'desktop':desktop}
+        if require_contact:
+            try:
+                completion=checker_result.result_payload(intake,result)
+                result['assessment_recorded']=checker_result.deliver(completion,requests.post)
+            except Exception:
+                result['assessment_recorded']=False
+            if not result['assessment_recorded']:
+                app.logger.warning('Public assessment report CRM handoff unconfirmed')
         if backup_meta is not None:
             try:
                 result['backup_token']=baseline_backup.issue_token(backup_meta,normal(raw),result)
